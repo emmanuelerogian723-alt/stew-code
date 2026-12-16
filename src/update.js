@@ -101,6 +101,40 @@ function clearStaleLinks(stderr) {
   return cleared;
 }
 
+/** EEXIST with no useful message: take our own shim out of the way, nothing else. */
+function clearOwnBins() {
+  const cleared = [];
+  const bins = ['stew', 'stew-code'];
+  const dirs = ['/usr/local/bin', '/usr/bin', path.join(os.homedir(), '.npm-global', 'bin'), '/opt/homebrew/bin'];
+  for (const dir of dirs) {
+    for (const bin of bins) {
+      const full = path.join(dir, bin);
+      try {
+        const st = fs.lstatSync(full);
+        if (st.isSymbolicLink()) {
+          const target = String(fs.readlinkSync(full));
+          if (target.includes('stew-code')) {
+            fs.unlinkSync(full);
+            cleared.push(full);
+          }
+          continue;
+        }
+        // A regular file is only ours if it is a small node shim that names stew-code.
+        if (st.isFile() && st.size < 4096) {
+          const head = fs.readFileSync(full, 'utf8');
+          if (head.includes('stew-code')) {
+            fs.unlinkSync(full);
+            cleared.push(full);
+          }
+        }
+      } catch {
+        /* not there, or not ours to touch */
+      }
+    }
+  }
+  return cleared;
+}
+
 /**
  * Install the newest published version in place.
  * npm refuses to overwrite an existing bin link (EEXIST), which is the classic
@@ -175,7 +209,8 @@ export async function selfUpdate({ version = 'latest' } = {}) {
   }
 
   if (/EEXIST|File exists/i.test(res.err + res.out)) {
-    const cleared = clearStaleLinks(res.err + res.out);
+    let cleared = clearStaleLinks(res.err + res.out);
+    if (!cleared.length) cleared = clearOwnBins();
     if (cleared.length) {
       process.stdout.write('cleared stale link(s): ' + cleared.join(', ') + '\n');
       res = await runNpm(base);
