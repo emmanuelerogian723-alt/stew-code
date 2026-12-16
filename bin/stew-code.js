@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import readline from 'node:readline/promises';
+import path from 'node:path';
+import fs from 'node:fs';
 import { loadConfig, saveConfig, maskKey, CONFIG_PATH } from '../src/config.js';
 import { makeTools } from '../src/tools.js';
 import { Agent, BudgetExceeded } from '../src/agent.js';
@@ -19,6 +21,8 @@ import { runSwarm } from '../src/swarm.js';
 import { startJob, listJobs, tailJob, killJob, jobResult } from '../src/jobs.js';
 import { loadSkills, listSkills, removeSkill } from '../src/skills.js';
 import { PRESETS, readKeys, writeKey, addCustomProvider, resolveProvider, testProvider, listModels, rankModels, FREE_PROVIDERS, getProvider } from '../src/providers.js';
+import { pick, ask, mask, isInteractive } from '../src/picker.js';
+import { HELP as HELP_TEXT } from '../src/help.js';
 import { searchWeb, research, fetchPage } from '../src/web.js';
 import { PLANS, planReport, activate, currentPlan, checkoutUrl } from '../src/billing.js';
 import { recordAndTranscribe, voiceCapabilities } from '../src/voice.js';
@@ -27,70 +31,36 @@ import { showImage, openHint } from '../src/terminal-image.js';
 import * as autopreview from '../src/autopreview.js';
 import { describeMode, normaliseMode } from '../src/approval.js';
 
-const HELP = `
-${paint.bold('stew-code')} — a terminal coding agent that finishes the job
+const KEYS_PATH_HINT = '~/.stewcode/keys.json (0600)';
 
-${paint.bold('Usage')}
-  stew-code "fix the failing test in src/api.js"
-  stew-code run "add pagination to /users"
-  stew-code setup [key]       connect any provider and pick a model
-  stew-code update            update Stew Code in place
-  stew-code ship --create x   commit, create the repo and push
-  stew-code doctor            check key, model, MCP servers and connectivity
-  stew-code snapshots         list restore points from this workspace
-  stew-code undo [id]         restore files from a snapshot
-  stew-code --json "task"     machine-readable result for CI
-  stew-code --plan "task"     show the plan first, then execute it
-  stew-code --commit "task"   commit the result automatically
-  stew-code chat              chat box interface
-  stew-code swarm "task"      many parallel workers on one heavy job
-  stew-code job start "task"  run it in the background, terminal can close
-  stew-code job list          background jobs and their status
-  stew-code skills            capabilities Stew wrote for itself
-  stew-code shots             screenshots taken in this workspace
-  stew-code preview [port]    serve what you built and screenshot it
-  stew-code about             who built Stew Code
-  stew-code models            list models and the router choice
-  stew-code tasks             recorded task states (resumable)
-  stew-code checkpoints       file checkpoints
-  stew-code --safe "task"     read-only: no writes, no shell
-  stew-code --mode=auto "task"    run installs, shell and writes without asking
-  stew-code --hard-budget "task"  stop at the budget instead of warning (soft by default)
-  stew-code --max-steps=200 "task"  give a heavy task more room in one round
-  stew-code --mode=manual "task"  ask before every write, command or install
-  stew-code --resume <id>     re-run a recorded task
-  stew-code --continue        re-run the latest task
-  stew-code review            review the current diff with a second model
-  stew-code memory [list]     inspect the project brain
-  stew-code --sandbox=docker  run commands isolated (docker, bwrap, guarded)
-  stew-code --no-review       skip the diff review pass
-  stew-code mcp-serve         expose Stew Code as an MCP server
-  stew-code                   chat box interface
-  stew-code config            show config (${CONFIG_PATH})
-  stew-code config set budgetUsd=0.25
-  stew-code --version
-
-${paint.bold('Environment')}
-  STEW_API_KEY      key for Stew Cloud or any OpenAI-compatible API
-  STEW_BASE_URL     default https://stew-cloud.vercel.app/api/v1
-  STEW_MODEL        default stew-auto
-  STEW_BUDGET       hard spend cap per task, in USD
-  STEW_AUTO_APPROVE true to skip approval prompts for writes and shell
-  STEW_VERIFY       command run to verify work, e.g. "npm test"
-`;
+const HELP = HELP_TEXT;
 
 async function main() {
   const rawArgv = process.argv.slice(2);
-  const jsonMode = rawArgv.includes('--json');
+  const jsonMode = rawArgv.includes('--json') || rawArgv.includes('--output-format=json') || rawArgv.includes('--output-format=stream-json');
   const planMode = rawArgv.includes('--plan');
   const commitMode = rawArgv.includes('--commit');
   const noReview = rawArgv.includes('--no-review');
   const safeMode = rawArgv.includes('--safe');
+  const printMode = rawArgv.includes('--print') || rawArgv.includes('-p');
+  const askMode = rawArgv.includes('--ask');
+  const permissionFlag = (rawArgv.find((a) => a.startsWith('--permission-mode=')) || '').split('=')[1] || '';
+  const outputFormat = (rawArgv.find((a) => a.startsWith('--output-format=')) || '').split('=')[1] || '';
+  const appendPromptIdx = rawArgv.findIndex((a) => a === '--append-system-prompt');
+  const appendPrompt = appendPromptIdx >= 0 ? rawArgv[appendPromptIdx + 1] : '';
+  const budgetFlag = (rawArgv.find((a) => a.startsWith('--max-budget-usd=')) || '').split('=')[1];
+  const fallbackFlag = (rawArgv.find((a) => a.startsWith('--fallback-model=')) || '').split('=')[1];
+  const allowedFlag = (rawArgv.find((a) => a.startsWith('--allowedTools=')) || rawArgv.find((a) => a.startsWith('--allowed-tools=')) || '').split('=')[1];
+  const disallowedFlag = (rawArgv.find((a) => a.startsWith('--disallowedTools=')) || rawArgv.find((a) => a.startsWith('--disallowed-tools=')) || '').split('=')[1];
+  const addDirIdx = rawArgv.findIndex((a) => a === '--add-dir');
+  const addDirs = addDirIdx >= 0 ? rawArgv.slice(addDirIdx + 1).filter((a) => !a.startsWith('--')) : [];
   const resumeIdx = rawArgv.findIndex((a) => a === '--resume');
   const resumeId = resumeIdx >= 0 ? rawArgv[resumeIdx + 1] : null;
   const continueMode = rawArgv.includes('--continue');
   const sandboxFlag = rawArgv.find((a) => a.startsWith('--sandbox='));
-  const argv = rawArgv.filter((a) => !['--json', '--plan', '--commit', '--no-review', '--safe', '--continue', '--resume'].includes(a) && !a.startsWith('--sandbox=') && !a.startsWith('--mode=') && !a.startsWith('--max-steps=') && a !== resumeId);
+  const valueFlags = ['--permission-mode=', '--output-format=', '--max-budget-usd=', '--fallback-model=', '--allowedTools=', '--allowed-tools=', '--disallowedTools=', '--disallowed-tools=', '--sandbox=', '--mode=', '--max-steps='];
+  const plainFlags = ['--json', '--plan', '--commit', '--no-review', '--safe', '--continue', '--resume', '--print', '-p', '--ask', '--append-system-prompt', '--add-dir', '--hard-budget'];
+  const argv = rawArgv.filter((a) => !plainFlags.includes(a) && !valueFlags.some((v) => a.startsWith(v)) && a !== resumeId && a !== appendPrompt && !addDirs.includes(a));
   const ui = createUi();
   const wantsSession = !argv.length && (process.stdin.isTTY || process.env.STEW_FORCE_SESSION === '1');
   if ((!argv.length && !wantsSession) || argv[0] === '--help' || argv[0] === '-h') {
@@ -112,6 +82,18 @@ async function main() {
   if (commitMode) config.autoCommit = true;
   if (noReview) config.review = false;
   if (safeMode) { config.approvalMode = 'safe'; config.approvalChosen = true; }
+  if (askMode) { config.approvalMode = 'manual'; config.approvalChosen = true; }
+  if (permissionFlag) {
+    const map = { plan: 'safe', read: 'safe', default: 'auto', acceptEdits: 'auto', bypassPermissions: 'auto', manual: 'manual', safe: 'safe' };
+    config.approvalMode = map[permissionFlag] || 'auto';
+    config.approvalChosen = true;
+  }
+  if (appendPrompt) config.appendSystemPrompt = appendPrompt;
+  if (budgetFlag && Number(budgetFlag) > 0) { config.budgetUsd = Number(budgetFlag); config.hardBudget = true; }
+  if (fallbackFlag) config.fallbackModels = String(fallbackFlag).split(',').map((x) => x.trim()).filter(Boolean);
+  if (allowedFlag) config.allowedTools = String(allowedFlag).split(/[,\s]+/).filter(Boolean);
+  if (disallowedFlag) config.disallowedTools = String(disallowedFlag).split(/[,\s]+/).filter(Boolean);
+  if (addDirs.length) config.extraDirs = addDirs;
   if (rawArgv.includes('--ask') || rawArgv.includes('--manual')) { config.approvalMode = 'manual'; config.approvalChosen = true; }
   if (rawArgv.includes('--hard-budget')) config.hardBudget = true;
   const stepArg = rawArgv.find((a) => a.startsWith('--max-steps='));
@@ -296,6 +278,159 @@ async function main() {
     }
     const page = await fetchPage(url);
     process.stdout.write(`${page.title}\n${page.url}\n\n${page.text}\n`);
+    return 0;
+  }
+
+
+  // ---- stew-code key : the command Emmanuel could not find ----
+  if (argv[0] === 'key' || argv[0] === 'keys' || argv[0] === 'apikey') {
+    const sub = argv[1];
+    const keys = readKeys();
+    const activeNow = resolveProvider({ config });
+
+    const showKeys = () => {
+      process.stdout.write(paint.bold('API keys') + '  (' + KEYS_PATH_HINT + ')\n\n');
+      for (const p of PRESETS) {
+        const saved = keys[p.id];
+        const state = saved ? 'saved  ' + mask(saved) : p.needsKey === false ? 'not needed' : 'missing';
+        const mark = p.id === activeNow.id ? '*' : ' ';
+        process.stdout.write(`${mark} ${p.id.padEnd(13)} ${p.label.padEnd(30)} ${state}\n`);
+      }
+      process.stdout.write(`\n* active provider: ${activeNow.id}\n`);
+      process.stdout.write('change a key : stew-code key set <provider> <key>\n');
+      process.stdout.write('remove a key : stew-code key remove <provider>\n');
+      process.stdout.write('pick one now : stew-code key\n');
+    };
+
+    if (sub === 'set') {
+      const id = argv[2];
+      if (!id) { ui.error('usage: stew-code key set <provider> <key>'); return 1; }
+      const preset = getProvider(id);
+      if (!preset) { ui.error('unknown provider: ' + id + '. run: stew-code key list'); return 1; }
+      let value = argv[3];
+      if (!value && isInteractive()) {
+        const current = keys[id];
+        if (current) process.stdout.write(paint.muted(`current ${id} key: ${mask(current)}`) + '\n');
+        value = await ask(paint.amber(`paste the new ${preset.label} key: `));
+      }
+      if (!value) { ui.error('no key given'); return 1; }
+      writeKey(id, value.trim());
+      saveConfig({ provider: id, baseUrl: preset.baseUrl || config.baseUrl });
+      process.stdout.write(paint.green(`saved key for ${preset.label} (${id}) and made it the active provider`) + '\n');
+      try {
+        const test = await testProvider({
+          baseUrl: preset.baseUrl || config.baseUrl,
+          apiKey: value.trim(),
+          model: preset.model || config.model,
+        });
+        const detail = test.ok ? `answered in ${test.ms}ms: ${test.text}` : `${test.status || ''} ${String(test.error || '').slice(0, 90)}`;
+        process.stdout.write((test.ok ? paint.green('key works — ' + detail) : paint.red('key rejected — ' + detail)) + '\n');
+      } catch (err) {
+        ui.warn('saved, but the test failed: ' + err.message);
+      }
+      return 0;
+    }
+
+    if (sub === 'remove' || sub === 'rm' || sub === 'delete') {
+      const id = argv[2];
+      if (!id) { ui.error('usage: stew-code key remove <provider>'); return 1; }
+      writeKey(id, '');
+      process.stdout.write(paint.green('removed the key for ' + id) + '\n');
+      return 0;
+    }
+
+    if (sub === 'list' || sub === 'ls') { showKeys(); return 0; }
+
+    // no subcommand: interactive picker, the whole point
+    showKeys();
+    if (!isInteractive()) return 0;
+    const chosen = await pick({
+      title: 'Which provider do you want to set a key for?',
+      items: PRESETS.filter((p) => p.needsKey !== false),
+      render: (p) => p.label.padEnd(30) + (keys[p.id] ? paint.muted('current ' + mask(keys[p.id])) : paint.muted('no key')),
+    });
+    if (!chosen) return 0;
+    const value = await ask(paint.amber(`paste your ${chosen.label} key: `));
+    if (!value) { ui.error('no key given'); return 1; }
+    writeKey(chosen.id, value.trim());
+    saveConfig({ provider: chosen.id, baseUrl: chosen.baseUrl || config.baseUrl });
+    process.stdout.write(paint.green(`saved and activated ${chosen.label}`) + '\n');
+    return 0;
+  }
+
+  // ---- stew-code model : switch the model in the terminal ----
+  if (argv[0] === 'model') {
+    const sub = argv[1];
+    const activeNow = resolveProvider({ config });
+    const loadModels = async () => {
+      try {
+        const list = await listModels({ baseUrl: activeNow.baseUrl, apiKey: activeNow.apiKey });
+        return list;
+      } catch (err) {
+        ui.warn('could not list models from ' + activeNow.baseUrl + ': ' + err.message);
+        return [];
+      }
+    };
+
+    if (sub === 'set') {
+      const name = argv.slice(2).join(' ').trim();
+      if (!name) { ui.error('usage: stew-code model set <model-name>'); return 1; }
+      saveConfig({ model: name });
+      process.stdout.write(paint.green('model set to ' + name + ' (' + activeNow.id + ')') + '\n');
+      return 0;
+    }
+
+    const models = await loadModels();
+    process.stdout.write(paint.bold('models on ' + activeNow.id + ' (' + activeNow.baseUrl + ')') + '\n\n');
+    if (!models.length) {
+      process.stdout.write('  no model list returned; set one directly: stew-code model set <name>\n');
+    }
+    models.slice(0, 60).forEach((m) => {
+      const mark = m === config.model ? paint.amber('* ') : '  ';
+      process.stdout.write(mark + m + '\n');
+    });
+    process.stdout.write(`\ncurrent model: ${config.model}\n`);
+    process.stdout.write('change it: stew-code model set <name>   or run stew-code model with no arguments to pick\n');
+    if (sub || !isInteractive()) return 0;
+    const chosen = await pick({ title: 'Which model should Stew Code use?', items: models });
+    if (!chosen) return 0;
+    saveConfig({ model: chosen });
+    process.stdout.write(paint.green('model set to ' + chosen) + '\n');
+    return 0;
+  }
+
+  if (argv[0] === 'init') {
+    const target = path.join(process.cwd(), 'STEW.md');
+    if (fs.existsSync(target) && !rawArgv.includes('--force')) {
+      process.stdout.write('STEW.md already exists (use --force to overwrite)\n');
+      return 0;
+    }
+    const name = path.basename(process.cwd());
+    const body = [
+      '# ' + name,
+      '',
+      'Instructions for Stew Code. It reads this file at the start of every task,',
+      'and so does any agent that understands CLAUDE.md or AGENTS.md.',
+      '',
+      '## What this project is',
+      '',
+      '- ',
+      '',
+      '## Commands',
+      '',
+      '- install: ',
+      '- test: ',
+      '- build: ',
+      '',
+      '## Rules',
+      '',
+      '- Never commit secrets.',
+      '- Run the tests before claiming a change works.',
+      '- Keep diffs small and focused.',
+      '',
+    ].join('\n');
+    fs.writeFileSync(target, body);
+    process.stdout.write(paint.green('wrote STEW.md — edit it with your project rules') + '\n');
     return 0;
   }
 
@@ -725,9 +860,18 @@ async function main() {
     }
   }
 
-  const { tools: mcpTools, report } = await makeMcpTools(process.cwd(), {
-    onError: (err) => ui.error('mcp: ' + err.message),
-  });
+  // MCP servers can be unreachable. That must never take the session down.
+  let mcpTools = {};
+  let report = [];
+  try {
+    const mcp = await makeMcpTools(process.cwd(), {
+      onError: (err) => ui.warn('mcp: ' + err.message),
+    });
+    mcpTools = mcp.tools || {};
+    report = mcp.report || [];
+  } catch (err) {
+    ui.warn('mcp unavailable: ' + err.message + ' (continuing without it)');
+  }
   Object.assign(tools, mcpTools);
   const mcpSummary = report.length
     ? report.map((r) => r.server + ' (' + (r.ok ? r.tools + ' tools' : 'offline') + ')').join(', ')

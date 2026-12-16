@@ -242,6 +242,25 @@ export class Agent {
     return this.repoMap;
   }
 
+  // Claude Code reads CLAUDE.md; Stew Code reads the same names so a repo that
+  // already has instructions keeps them.
+  projectRules() {
+    if (this._rules !== undefined) return this._rules;
+    const names = ['STEW.md', 'CLAUDE.md', 'AGENTS.md', '.stewcode/instructions.md'];
+    const chunks = [];
+    for (const name of names) {
+      try {
+        const file = path.join(this.root, name);
+        if (fs.existsSync(file)) {
+          const text = fs.readFileSync(file, 'utf8').trim();
+          if (text) chunks.push('# ' + name + '\n' + text.slice(0, 8000));
+        }
+      } catch {}
+    }
+    this._rules = chunks.join('\n\n');
+    return this._rules;
+  }
+
   systemMessage(task = '') {
     let memory = '';
     try {
@@ -257,6 +276,8 @@ export class Agent {
         repoMap: this.ensureRepoMap(),
         mcpSummary: this.mcpSummary,
         memory,
+        projectRules: this.projectRules(),
+        extra: this.config.appendSystemPrompt || '',
       }),
     };
   }
@@ -325,6 +346,14 @@ export class Agent {
   }
 
   async executeCall(call) {
+    const allow = this.config.allowedTools;
+    const deny = this.config.disallowedTools;
+    if (Array.isArray(deny) && deny.length && deny.includes(call.name)) {
+      return { name: call.name, result: `tool ${call.name} is disabled by --disallowedTools`, ok: false };
+    }
+    if (Array.isArray(allow) && allow.length && !allow.includes(call.name)) {
+      return { name: call.name, result: `tool ${call.name} is not in --allowedTools`, ok: false };
+    }
     const name = call.function.name;
     const tool = this.tools[name];
     if (!tool) return `unknown tool: ${name}`;
@@ -429,8 +458,8 @@ export class Agent {
     for (let step = 0; step < perRound; step++) {
       this.steps = stepBase + round * perRound + step + 1;
       this.compactContext(messages);
-      if (this.cost > this.config.budgetUsd) {
-        if (this.config.hardBudget) throw new BudgetExceeded(this.cost, this.config.budgetUsd);
+      if (Number(this.config.budgetUsd) > 0 && this.cost > Number(this.config.budgetUsd)) {
+        if (this.config.hardBudget && Number(this.config.budgetUsd) > 0) throw new BudgetExceeded(this.cost, this.config.budgetUsd);
         if (!this._budgetWarned) {
           this._budgetWarned = true;
           this.ui && this.ui.warn && this.ui.warn(

@@ -8,10 +8,17 @@ import { addMemory, searchMemory } from './memory.js';
 export class ToolError extends Error {}
 
 // Resolve a user path inside the workspace and refuse escapes.
-export function safePath(root, rel) {
+export function safePath(root, rel, extraDirs = []) {
   const abs = path.resolve(root, rel);
   const normRoot = path.resolve(root);
-  if (abs !== normRoot && !abs.startsWith(normRoot + path.sep)) {
+  const inside = abs === normRoot || abs.startsWith(normRoot + path.sep);
+  const extra = (extraDirs || []).some((d) => {
+    try {
+      const base = path.resolve(d);
+      return abs === base || abs.startsWith(base + path.sep);
+    } catch { return false; }
+  });
+  if (!inside && !extra) {
     throw new ToolError(`refusing to touch ${rel}: outside the workspace`);
   }
   return abs;
