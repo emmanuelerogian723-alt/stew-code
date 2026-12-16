@@ -145,7 +145,11 @@ function aliasOccupied() {
   for (const candidate of candidates) {
     try {
       const st = fs.lstatSync(candidate);
-      if (st.isFile() && !st.isSymbolicLink()) return candidate;
+      if (!st.isFile() || st.isSymbolicLink()) continue;
+      // Our own leftover shim is not another program's.
+      const head = st.size < 4096 ? fs.readFileSync(candidate, 'utf8') : '';
+      if (head.includes('stew-code')) continue;
+      return candidate;
     } catch {
       /* not there */
     }
