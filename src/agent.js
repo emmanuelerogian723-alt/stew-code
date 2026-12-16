@@ -178,19 +178,20 @@ export class Agent {
           properties: {
             name: { type: 'string', description: 'snake_case name, e.g. csv_to_json' },
             description: { type: 'string' },
-            code: { type: 'string', description: 'Body of an async function that receives args and returns a string' },
+            code: { type: 'string', description: 'JavaScript function body returning a string, a full ES module with export default { run(args) }, or a Python or bash script' },
+            language: { type: 'string', description: 'optional: js, python or bash. It is detected from the code when omitted' },
           },
           required: ['name', 'description', 'code'],
         },
-        run: async ({ name, description, code }) => {
-          const created = await createSkill({ root: this.root, name, description, code });
+        run: async ({ name, description, code, language }) => {
+          const created = await createSkill({ root: this.root, name, description, code, language });
           this.tools[created.name] = {
             risky: true,
             description: '[learned skill] ' + description,
             parameters: created.skill.parameters || { type: 'object', properties: {}, required: [] },
             run: created.skill.run,
           };
-          return 'learned new capability: ' + created.name + ' (saved to ' + created.file + '). You can call it now.';
+          return 'learned new capability: ' + created.name + ' (' + (created.kind || 'js') + ', saved to ' + created.file + '). Call it now; it is a permanent tool in this project.';
         },
       };
     }
