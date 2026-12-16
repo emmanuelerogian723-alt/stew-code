@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 const CACHE = path.join(os.homedir(), '.stewcode', 'update.json');
 const TTL_MS = 24 * 60 * 60 * 1000;
@@ -119,6 +119,27 @@ function aliasOccupied() {
   return null;
 }
 
+/** What npm actually has installed globally right now. */
+export function installedVersion() {
+  try {
+    const root = spawnSync('npm', ['root', '-g'], { encoding: 'utf8', timeout: 20000 });
+    const pkg = path.join(String(root.stdout || '').trim(), 'stew-code', 'package.json');
+    if (!fs.existsSync(pkg)) return null;
+    return JSON.parse(fs.readFileSync(pkg, 'utf8')).version || null;
+  } catch {
+    return null;
+  }
+}
+
+function globalPrefix() {
+  try {
+    const r = spawnSync('npm', ['prefix', '-g'], { encoding: 'utf8', timeout: 20000 });
+    return String(r.stdout || '').trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 /** The global prefix npm refuses to write to, so fall back to the user's own. */
 function userPrefix() {
   return path.join(os.homedir(), '.npm-global');
@@ -131,8 +152,21 @@ function binPathFor(prefix) {
 export async function selfUpdate({ version = 'latest' } = {}) {
   const spec = `stew-code@${version}`;
   const base = ['i', '-g', spec, '--no-audit', '--no-fund'];
+  const want = version === 'latest' ? null : String(version).replace(/^v/, '');
   let res = await runNpm(base);
   if (res.code === 0) {
+    // npm can exit 0 while installing into a different prefix than the one on PATH.
+    const now = installedVersion();
+    if (want && now && now !== want) {
+      const prefix = globalPrefix();
+      if (prefix) {
+        process.stdout.write('npm installed into a different folder, pinning ' + prefix + '\n');
+        const again = await runNpm([...base, '--prefix', prefix]);
+        if (again.code === 0 && installedVersion() === want) return true;
+      }
+      process.stderr.write('the running copy is still ' + now + '; run: npm install -g ' + spec + ' --prefix ' + (globalPrefix() || '<npm prefix -g>') + '\n');
+      return false;
+    }
     const taken = aliasOccupied();
     if (taken) {
       process.stdout.write('note: ' + taken + ' belongs to another program, so the "stew" shortcut stays off; use "stew-code"\n');
