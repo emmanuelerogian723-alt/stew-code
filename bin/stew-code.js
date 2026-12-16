@@ -51,6 +51,8 @@ ${paint.bold('Usage')}
   stew-code checkpoints       file checkpoints
   stew-code --safe "task"     read-only: no writes, no shell
   stew-code --mode=auto "task"    run installs, shell and writes without asking
+  stew-code --hard-budget "task"  stop at the budget instead of warning (soft by default)
+  stew-code --max-steps=200 "task"  give a heavy task more room in one round
   stew-code --mode=manual "task"  ask before every write, command or install
   stew-code --resume <id>     re-run a recorded task
   stew-code --continue        re-run the latest task
@@ -84,7 +86,7 @@ async function main() {
   const resumeId = resumeIdx >= 0 ? rawArgv[resumeIdx + 1] : null;
   const continueMode = rawArgv.includes('--continue');
   const sandboxFlag = rawArgv.find((a) => a.startsWith('--sandbox='));
-  const argv = rawArgv.filter((a) => !['--json', '--plan', '--commit', '--no-review', '--safe', '--continue', '--resume'].includes(a) && !a.startsWith('--sandbox=') && !a.startsWith('--mode=') && a !== resumeId);
+  const argv = rawArgv.filter((a) => !['--json', '--plan', '--commit', '--no-review', '--safe', '--continue', '--resume'].includes(a) && !a.startsWith('--sandbox=') && !a.startsWith('--mode=') && !a.startsWith('--max-steps=') && a !== resumeId);
   const ui = createUi();
   const wantsSession = !argv.length && (process.stdin.isTTY || process.env.STEW_FORCE_SESSION === '1');
   if ((!argv.length && !wantsSession) || argv[0] === '--help' || argv[0] === '-h') {
@@ -106,6 +108,9 @@ async function main() {
   if (commitMode) config.autoCommit = true;
   if (noReview) config.review = false;
   if (safeMode) config.approvalMode = 'safe';
+  if (rawArgv.includes('--hard-budget')) config.hardBudget = true;
+  const stepArg = rawArgv.find((a) => a.startsWith('--max-steps='));
+  if (stepArg) config.maxSteps = Number(stepArg.split('=')[1]) || config.maxSteps;
   const modeArg = rawArgv.find((a) => a.startsWith('--mode='));
   if (modeArg) config.approvalMode = modeArg.split('=')[1];
   if (sandboxFlag) config.sandbox = sandboxFlag.split('=')[1] || 'auto';

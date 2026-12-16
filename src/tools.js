@@ -196,7 +196,7 @@ export function makeTools({ root, maxOutputChars = 12000, verifyCommand = '', sa
         // A build or a dev server means the user wants to see the thing, not the logs.
         if (autopreview.looksLikeBuild(command) && !/\bexit [1-9]/.test(text)) {
           try {
-            const info = await autopreview.ensure({ root });
+            const info = await autopreview.ensure({ root, timeoutMs: 8000 });
             if (info && info.url) {
               text += `\n\npreview started: ${info.url}`;
               if (info.shot) text += `\nscreenshot: ${info.shot}`;

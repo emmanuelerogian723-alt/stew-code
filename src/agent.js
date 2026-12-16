@@ -389,9 +389,23 @@ export class Agent {
 
   async stepLoop(messages) {
     let finalText = '';
-    for (let step = 0; step < this.config.maxSteps; step++) {
-      this.steps = step + 1;
-      if (this.cost > this.config.budgetUsd) throw new BudgetExceeded(this.cost, this.config.budgetUsd);
+    // A heavy task can outrun any single budget of steps. Keep going in rounds
+    // instead of dropping the work halfway.
+    const rounds = Math.max(1, Number(this.config.continuations || 4));
+    const perRound = Math.max(8, Number(this.config.maxSteps || 120));
+    for (let round = 0; round < rounds; round++) {
+    let ranOut = true;
+    for (let step = 0; step < perRound; step++) {
+      this.steps = round * perRound + step + 1;
+      if (this.cost > this.config.budgetUsd) {
+        if (this.config.hardBudget) throw new BudgetExceeded(this.cost, this.config.budgetUsd);
+        if (!this._budgetWarned) {
+          this._budgetWarned = true;
+          this.ui && this.ui.warn && this.ui.warn(
+            'budget of $' + Number(this.config.budgetUsd).toFixed(2) + ' reached; continuing because the cap is soft (use --hard-budget to stop)',
+          );
+        }
+      }
 
       let reply = await this.callModel(messages);
       let emptyRetries = 0;
@@ -415,6 +429,7 @@ export class Agent {
         messages.push({ role: 'assistant', content: reply.content || '' });
         return finalText;
       }
+      ranOut = false;
 
       messages.push({ role: 'assistant', content: reply.content || null, tool_calls: reply.toolCalls });
 
@@ -424,6 +439,14 @@ export class Agent {
         this.ui.toolEnd(call.function.name, result);
         messages.push({ role: 'tool', tool_call_id: call.id, content: result });
       }
+    }
+    if (ranOut && round < rounds - 1) {
+      messages.push({
+        role: 'user',
+        content: 'You still have work to finish. Continue from exactly where you stopped: keep editing files and running commands until the task is complete, then give a short summary. Do not restart from scratch.',
+      });
+      this.ui && this.ui.warn && this.ui.warn('step limit reached, continuing automatically (round ' + (round + 2) + ' of ' + rounds + ')');
+    }
     }
     return finalText;
   }

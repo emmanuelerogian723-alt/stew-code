@@ -33,6 +33,7 @@ export function stop() {
 
 /** Start (or reuse) the preview and return a shot of it. */
 export async function ensure({ root = process.cwd(), port = null, force = false, timeoutMs = 25000 } = {}) {
+  // Only pay the startup cost once per workspace unless someone asks again.
   if (current && !force && current.url) {
     const shot = await capture(root);
     return { ...current, shot };
