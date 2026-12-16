@@ -45,11 +45,11 @@ export const paint = {
 
 const WORDMARK = ['█▀▀ ▀█▀ █▀▀ █ █', '▀▀█  █  █▀▀ █▄█', '▀▀▀  ▀  ▀▀▀ ▀ ▀'];
 
-export function banner({ model, budget } = {}) {
+export function banner({ model, budget, budgetUsd } = {}) {
   const art = WORDMARK.map((l) => '  ' + paint.amber(l)).join('\n');
   const rule = '  ' + paint.gold('─'.repeat(19));
   const sub = '  ' + paint.cream('code') + paint.muted(' · terminal agent that finishes the job');
-  const meta = '  ' + paint.muted(`${model || 'stew-auto'} · budget $${Number(budget || 0).toFixed(2)}`);
+  const meta = '  ' + paint.muted(`${model || 'stew-auto'} · budget $${Number(budget ?? budgetUsd ?? 0).toFixed(2)}`);
   return '\n' + art + '\n' + rule + '\n' + sub + '\n' + meta + '\n';
 }
 

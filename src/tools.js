@@ -248,11 +248,116 @@ export function makeTools({ root, maxOutputChars = 12000, verifyCommand = '', sa
       parameters: { type: 'object', properties: {}, required: [] },
       async run() {
         if (!verifyCommand) return 'no verify command configured (set verifyCommand in ~/.stewcode/config.json)';
-        const { code, stdout, stderr } = await runShell(verifyCommand, root, 300000);
-        const out = [stdout, stderr].filter(Boolean).join('\n').trim();
-        return `verify: ${code === 0 ? 'PASS' : 'FAIL'} (exit ${code})\n${truncate(out, maxOutputChars)}`;
+        const result = await runSandboxed(verifyCommand, { root, timeoutMs: 300000, allowNetwork, mode: sandbox });
+        const out = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
+        return `verify: ${result.code === 0 ? 'PASS' : 'FAIL'} (exit ${result.code})\n${truncate(out, maxOutputChars)}`;
       },
     },
+    todo: {
+      risky: false,
+      description:
+        'Track a multi-step plan. Pass the full list every time; the newest call replaces the list. Use for heavy tasks so nothing is dropped.',
+      parameters: {
+        type: 'object',
+        properties: {
+          items: {
+            type: 'array',
+            description: 'Each item: {text, status} where status is pending, doing or done',
+            items: { type: 'object', properties: { text: { type: 'string' }, status: { type: 'string' } }, required: ['text'] },
+          },
+        },
+        required: ['items'],
+      },
+      async run({ items }) {
+        const list = (items || []).map((it, i) => {
+          const status = String(it.status || 'pending').toLowerCase();
+          const mark = status === 'done' ? '[x]' : status === 'doing' ? '[~]' : '[ ]';
+          return `${i + 1}. ${mark} ${it.text}`;
+        });
+        if (!list.length) return 'plan cleared';
+        const done = (items || []).filter((it) => String(it.status).toLowerCase() === 'done').length;
+        return `plan (${done}/${items.length} done)\n${list.join('\n')}`;
+      },
+    },
+
+    glob: {
+      risky: false,
+      description: 'Find files by glob pattern (e.g. "src/**/*.tsx"). Returns paths only.',
+      parameters: {
+        type: 'object',
+        properties: { pattern: { type: 'string' }, limit: { type: 'integer' } },
+        required: ['pattern'],
+      },
+      async run({ pattern, limit = 300 }) {
+        const globToRe = (glob) => {
+          let re = '';
+          for (let i = 0; i < glob.length; i += 1) {
+            const ch = glob[i];
+            if (ch === '*') {
+              if (glob[i + 1] === '*') {
+                re += '.*';
+                i += 1;
+                if (glob[i + 1] === '/') i += 1;
+              } else re += '[^/]*';
+            } else if (ch === '?') re += '[^/]';
+            else if ('.+^${}()|[]\\'.includes(ch)) re += '\\' + ch;
+            else re += ch;
+          }
+          return new RegExp('^' + re + '$');
+        };
+        const matcher = globToRe(String(pattern).replace(/^\.\//, ''));
+        const out = [];
+        const skip = new Set(['node_modules', '.git', '.next', 'dist', 'build', '.stewcode', 'coverage', 'venv', '__pycache__']);
+        const walk = (dir, rel) => {
+          if (out.length >= limit) return;
+          let entries = [];
+          try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+          for (const e of entries) {
+            if (out.length >= limit) return;
+            const r = rel ? rel + '/' + e.name : e.name;
+            if (e.isDirectory()) {
+              if (!skip.has(e.name)) walk(path.join(dir, e.name), r);
+            } else if (matcher.test(r)) out.push(r);
+          }
+        };
+        walk(root, '');
+        return out.length ? out.join('\n') : 'no files matched';
+      },
+    },
+
+    multi_edit: {
+      risky: true,
+      description: 'Apply several exact-snippet replacements across one or more files in a single call. Each edit fails loudly if its snippet is missing.',
+      parameters: {
+        type: 'object',
+        properties: {
+          edits: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: { path: { type: 'string' }, old: { type: 'string' }, new: { type: 'string' } },
+              required: ['path', 'old', 'new'],
+            },
+          },
+        },
+        required: ['edits'],
+      },
+      async run({ edits }) {
+        const results = [];
+        for (const e of edits || []) {
+          const abs = safePath(root, e.path);
+          if (!fs.existsSync(abs)) throw new ToolError('no such file: ' + e.path);
+          const text = fs.readFileSync(abs, 'utf8');
+          const first = text.indexOf(e.old);
+          if (first === -1) throw new ToolError('snippet not found in ' + e.path);
+          if (text.indexOf(e.old, first + 1) !== -1) throw new ToolError('snippet is ambiguous in ' + e.path);
+          fs.writeFileSync(abs, text.slice(0, first) + e.new + text.slice(first + e.old.length), 'utf8');
+          results.push('edited ' + e.path);
+        }
+        return results.join('\n') || 'no edits';
+      },
+    },
+
   };
   return tools;
 }

@@ -10,7 +10,8 @@ export const DEFAULTS = {
   model: 'stew-auto',
   smallModel: 'stew-fast',
   budgetUsd: 5,
-  maxSteps: 120,
+  maxSteps: 200,
+  compactAfter: 24,
   maxOutputChars: 12000,
   autoApprove: false,
   verifyCommand: '',
@@ -18,7 +19,9 @@ export const DEFAULTS = {
   autoCommit: false,
   visionModel: '',
   sandbox: 'auto',
-  approvalMode: 'ask',
+  searxUrl: '',
+  freeFallback: true,
+  approvalMode: 'auto',
   strongModel: '',
   review: true,
   reviewModel: '',
@@ -103,6 +106,13 @@ export function loadConfig(env = process.env, file = CONFIG_PATH) {
       .map((m) => String(m).trim())
       .filter(Boolean),
   };
+
+  // 0.10.0: approvals no longer interrupt by default. Older configs saved
+  // 'ask'/'manual' as the implicit default; treat that as auto once, then
+  // remember the explicit choice from now on.
+  if (!disk.approvalChosen && (cfg.approvalMode === 'ask' || cfg.approvalMode === 'manual')) {
+    cfg.approvalMode = 'auto';
+  }
   return cfg;
 }
 

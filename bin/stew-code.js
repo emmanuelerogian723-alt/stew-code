@@ -18,6 +18,10 @@ import { getDiff, reviewDiff, formatReview } from '../src/review.js';
 import { runSwarm } from '../src/swarm.js';
 import { startJob, listJobs, tailJob, killJob, jobResult } from '../src/jobs.js';
 import { loadSkills, listSkills, removeSkill } from '../src/skills.js';
+import { PRESETS, readKeys, writeKey, addCustomProvider, resolveProvider, testProvider, listModels, rankModels, FREE_PROVIDERS, getProvider } from '../src/providers.js';
+import { searchWeb, research, fetchPage } from '../src/web.js';
+import { PLANS, planReport, activate, currentPlan, checkoutUrl } from '../src/billing.js';
+import { recordAndTranscribe, voiceCapabilities } from '../src/voice.js';
 import { listShots } from '../src/shot.js';
 import { showImage, openHint } from '../src/terminal-image.js';
 import * as autopreview from '../src/autopreview.js';
@@ -107,12 +111,13 @@ async function main() {
   const config = loadConfig();
   if (commitMode) config.autoCommit = true;
   if (noReview) config.review = false;
-  if (safeMode) config.approvalMode = 'safe';
+  if (safeMode) { config.approvalMode = 'safe'; config.approvalChosen = true; }
+  if (rawArgv.includes('--ask') || rawArgv.includes('--manual')) { config.approvalMode = 'manual'; config.approvalChosen = true; }
   if (rawArgv.includes('--hard-budget')) config.hardBudget = true;
   const stepArg = rawArgv.find((a) => a.startsWith('--max-steps='));
   if (stepArg) config.maxSteps = Number(stepArg.split('=')[1]) || config.maxSteps;
   const modeArg = rawArgv.find((a) => a.startsWith('--mode='));
-  if (modeArg) config.approvalMode = modeArg.split('=')[1];
+  if (modeArg) { config.approvalMode = modeArg.split('=')[1]; config.approvalChosen = true; }
   if (sandboxFlag) config.sandbox = sandboxFlag.split('=')[1] || 'auto';
 
   if (argv[0] === 'config') {
@@ -129,8 +134,7 @@ async function main() {
   }
 
   if (argv[0] === 'doctor') {
-    const willChat = !task.trim() && (process.stdin.isTTY || process.env.STEW_FORCE_SESSION === '1');
-  if (!jsonMode && !willChat) process.stdout.write(banner(config));
+    if (!jsonMode) process.stdout.write(banner(config));
     process.stdout.write(`base url : ${config.baseUrl}\n`);
     process.stdout.write(`api key  : ${maskKey(config.apiKey)}\n`);
     process.stdout.write(`model    : ${config.model}\n`);
@@ -138,21 +142,230 @@ async function main() {
     process.stdout.write(`sandbox  : ${config.sandbox === 'off' ? 'off' : sandboxInfo.kind}${sandboxInfo.runtime ? '' : ' (guarded: no container runtime found)'}\n`);
     process.stdout.write(`brain    : ${loadMemory(process.cwd()).length} memories\n`);
     process.stdout.write(`review   : ${config.review ? 'on' : 'off'}\n`);
-    if (!config.apiKey) {
-      ui.error('no key. set STEW_API_KEY or run: stew-code config set apiKey=...');
+    const active = resolveProvider({ config });
+    process.stdout.write(`provider : ${active.label} (${active.id})\n`);
+    if (!active.apiKey && active.needsKey) {
+      ui.error('no key for this provider. run: stew-code provider set ' + active.id + ' <key>');
       return 2;
     }
+    // /models is public on several providers, so it proves nothing about the key.
+    // Ask for one tiny completion instead: that is the real test.
     try {
-      const res = await fetch(`${config.baseUrl}/models`, {
-        headers: { authorization: `Bearer ${config.apiKey}` },
-      });
-      const body = await res.text();
-      process.stdout.write(`models   : ${res.status} ${body.slice(0, 160).replace(/\s+/g, ' ')}\n`);
-      return res.ok ? 0 : 1;
+      const probe = await testProvider({ baseUrl: active.baseUrl, apiKey: active.apiKey, model: active.model, timeoutMs: 60000 });
+      if (!probe.ok) {
+        ui.error(`model call failed (${probe.status}) ${probe.error || ''}`);
+        process.stdout.write('hint: stew-code provider list  ·  stew-code provider use <id>  ·  stew-code provider test <id>\n');
+        return 1;
+      }
+      process.stdout.write(`model    : ${active.model} · answered in ${probe.ms}ms\n`);
+      process.stdout.write(`reply    : ${probe.text.replace(/\s+/g, ' ')}\n`);
+      return 0;
     } catch (err) {
-      ui.error(`cannot reach ${config.baseUrl}: ${err.message}`);
+      ui.error(`cannot reach ${active.baseUrl}: ${err.message}`);
       return 1;
     }
+  }
+
+  if (argv[0] === 'provider' || argv[0] === 'providers') {
+    const sub = argv[1] || 'list';
+    const keys = readKeys();
+    if (sub === 'list' || sub === 'ls') {
+      const active = resolveProvider({ config });
+      process.stdout.write('inference providers (any OpenAI-compatible endpoint works)\n\n');
+      for (const p of PRESETS) {
+        const hasKey = Boolean(keys[p.id]);
+        const mark = p.id === active.id ? '*' : ' ';
+        const state = p.needsKey === false ? 'no key needed' : hasKey ? 'key saved' : 'no key';
+        process.stdout.write(`${mark} ${p.id.padEnd(13)} ${p.label.padEnd(32)} ${state}\n`);
+      }
+      process.stdout.write(`\n* active: ${active.id} · ${active.model}\n`);
+      process.stdout.write('switch: stew-code provider use <id>   add key: stew-code provider set <id> <key>\n');
+      process.stdout.write('any other endpoint: stew-code provider add <id> <baseUrl> --key <key>\n');
+      return 0;
+    }
+    if (sub === 'use') {
+      const id = argv[2];
+      const preset = id && getProvider(id);
+      if (!preset) {
+        ui.error('unknown provider. run: stew-code provider list');
+        return 1;
+      }
+      if (preset.needsKey !== false && !keys[preset.id]) {
+        ui.warn(`${preset.label} needs a key first: stew-code provider set ${preset.id} <key>`);
+      }
+      saveConfig({ provider: preset.id, baseUrl: preset.baseUrl || config.baseUrl, model: preset.model || config.model });
+      process.stdout.write(`active provider: ${preset.label} (${preset.id}) · model ${preset.model || config.model}\n`);
+      return 0;
+    }
+    if (sub === 'set' || sub === 'add') {
+      const id = argv[2];
+      const maybeUrl = argv[3] && /^https?:\/\//.test(argv[3]) ? argv[3] : '';
+      const keyArg = argv.find((a) => a.startsWith('--key='));
+      const key = keyArg ? keyArg.split('=')[1] : maybeUrl ? argv[4] || '' : argv[3] || '';
+      if (!id) {
+        ui.error('usage: stew-code provider set <id> <key>   |   stew-code provider add <id> <baseUrl> --key=<key>');
+        return 1;
+      }
+      if (maybeUrl) addCustomProvider({ id, baseUrl: maybeUrl, key: key ? key.trim() : '' });
+      else if (key) writeKey(id, key.trim());
+      const preset = getProvider(id);
+      if (preset && !maybeUrl) saveConfig({ provider: id, baseUrl: preset.baseUrl, model: preset.model });
+      process.stdout.write(`saved key for ${id}${maybeUrl ? ' at ' + maybeUrl : ''} (stored 0600 in ~/.stewcode/keys.json)\n`);
+      return 0;
+    }
+    if (sub === 'test') {
+      const active = resolveProvider({ config, id: argv[2] });
+      process.stdout.write(`testing ${active.label} · ${active.baseUrl} · ${active.model}\n`);
+      try {
+        const r = await testProvider({ baseUrl: active.baseUrl, apiKey: active.apiKey, model: active.model });
+        if (!r.ok) {
+          ui.error(`failed (${r.status}) ${r.error}`);
+          return 1;
+        }
+        process.stdout.write(`ok in ${r.ms}ms — reply: ${r.text}\n`);
+        return 0;
+      } catch (err) {
+        ui.error(err.message);
+        return 1;
+      }
+    }
+    if (sub === 'models') {
+      const active = resolveProvider({ config, id: argv[2] });
+      try {
+        const models = await listModels({ baseUrl: active.baseUrl, apiKey: active.apiKey });
+        process.stdout.write(`${active.id}: ${models.length} models\n`);
+        for (const m of rankModels(models).slice(0, 60)) process.stdout.write('  ' + m + '\n');
+        return 0;
+      } catch (err) {
+        ui.error(err.message);
+        return 1;
+      }
+    }
+    ui.error('usage: stew-code provider [list|use <id>|set <id> <key>|add <id> <url>|test [id]|models [id]]');
+    return 1;
+  }
+
+  if (argv[0] === 'models') {
+    const active = resolveProvider({ config, id: argv[1] });
+    try {
+      const models = await listModels({ baseUrl: active.baseUrl, apiKey: active.apiKey });
+      process.stdout.write(`${active.label} · ${models.length} models\n`);
+      for (const m of rankModels(models)) process.stdout.write('  ' + m + '\n');
+      return 0;
+    } catch (err) {
+      ui.error(err.message);
+      return 1;
+    }
+  }
+
+  if (argv[0] === 'search') {
+    const query = argv.slice(1).join(' ').trim();
+    if (!query) {
+      ui.error('usage: stew-code search <query>');
+      return 1;
+    }
+    const found = await searchWeb(query, { limit: 8, keys: { brave: process.env.BRAVE_API_KEY, tavily: process.env.TAVILY_API_KEY, exa: process.env.EXA_API_KEY }, searxUrl: config.searxUrl });
+    if (!found.results.length) {
+      ui.error('no results — ' + (found.attempts.join(' | ') || 'every backend refused'));
+      return 1;
+    }
+    process.stdout.write(`engine: ${found.engine}\n\n`);
+    found.results.forEach((r, i) => process.stdout.write(`${i + 1}. ${r.title}\n   ${r.url}\n   ${r.snippet}\n\n`));
+    return 0;
+  }
+
+  if (argv[0] === 'research') {
+    const query = argv.slice(1).join(' ').trim();
+    if (!query) {
+      ui.error('usage: stew-code research <question>');
+      return 1;
+    }
+    const r = await research(query, { limit: 6, read: 3, keys: { brave: process.env.BRAVE_API_KEY, tavily: process.env.TAVILY_API_KEY, exa: process.env.EXA_API_KEY }, searxUrl: config.searxUrl });
+    process.stdout.write(`engine: ${r.engine}\n\nsources\n`);
+    r.results.forEach((x, i) => process.stdout.write(`${i + 1}. ${x.title}\n   ${x.url}\n`));
+    process.stdout.write('\nread\n');
+    for (const p of r.pages) process.stdout.write(`\n## ${p.title}\n${p.url}\n${p.excerpt}\n`);
+    return 0;
+  }
+
+  if (argv[0] === 'fetch') {
+    const url = argv[1];
+    if (!url) {
+      ui.error('usage: stew-code fetch <url>');
+      return 1;
+    }
+    const page = await fetchPage(url);
+    process.stdout.write(`${page.title}\n${page.url}\n\n${page.text}\n`);
+    return 0;
+  }
+
+  if (argv[0] === 'plans' || argv[0] === 'subscribe') {
+    process.stdout.write(planReport(config) + '\n');
+    const target = argv[1];
+    if (target && target !== 'status') {
+      const url = checkoutUrl(target, config);
+      if (!url) {
+        ui.warn(`no checkout link for ${target}. Set one: stew-code config set paystackProLink=<paystack-url>`);
+        return 1;
+      }
+      process.stdout.write(`open this to pay for ${target}: ${url}\n`);
+      return 0;
+    }
+    return 0;
+  }
+
+  if (argv[0] === 'activate') {
+    const key = argv[1];
+    if (!key) {
+      ui.error('usage: stew-code activate <license-key>');
+      return 1;
+    }
+    try {
+      const lic = await activate(key, config);
+      process.stdout.write(`plan: ${lic.plan}${lic.verified ? ' (verified)' : ' (stored locally, not server-verified)'}\n`);
+      return 0;
+    } catch (err) {
+      ui.error(err.message);
+      return 1;
+    }
+  }
+
+  if (argv[0] === 'voice') {
+    const seconds = Number(argv[1]) || 6;
+    const caps = voiceCapabilities(config);
+    if (!caps.recorder) {
+      ui.error('no recorder found. Install alsa-utils (arecord), sox or ffmpeg.');
+      return 1;
+    }
+    try {
+      const out = await recordAndTranscribe({
+        seconds,
+        config,
+        onStatus: (m) => process.stdout.write(paint.grey(m) + '\n'),
+      });
+      process.stdout.write(`\n${out.text}\n`);
+      if (argv.includes('--run')) {
+        config.approvalMode = config.approvalMode || 'auto';
+        const tools = makeTools({ root: process.cwd(), verifyCommand: config.verifyCommand, sandbox: config.sandbox });
+        const agent = new Agent({ config, tools, ui, approve: approveFactory(config, ui), root: process.cwd() });
+        const result = await agent.run(out.text);
+        process.stdout.write('\n' + (result.text || '') + '\n');
+      }
+      return 0;
+    } catch (err) {
+      ui.error(err.message);
+      return 1;
+    }
+  }
+
+  if (argv[0] === 'plan' || argv[0] === 'status') {
+    const active = resolveProvider({ config });
+    const lic = currentPlan();
+    const caps = voiceCapabilities(config);
+    process.stdout.write(`provider : ${active.label} (${active.id})\nmodel    : ${active.model}\nkey      : ${active.needsKey === false ? 'not needed' : active.apiKey ? maskKey(active.apiKey) : 'missing'}\n`);
+    process.stdout.write(`plan     : ${lic.plan}\napproval : ${config.approvalMode}\nsandbox  : ${config.sandbox}\n`);
+    process.stdout.write(`voice    : recorder=${caps.recorder || 'none'} stt=${caps.backends.join(',') || 'none'}\n`);
+    return 0;
   }
 
   if (argv[0] === 'snapshots') {
@@ -459,9 +672,12 @@ async function main() {
     task = record.task || '';
     process.stdout.write(paint.muted('resuming ' + record.id + ' from ' + record.state) + '\n');
   }
-  if (!config.apiKey) {
+  // A provider that needs no key (Stew Free, Ollama, LM Studio, vLLM) must not
+  // be blocked by a missing key.
+  const startProvider = resolveProvider({ config });
+  if (!startProvider.apiKey && startProvider.needsKey) {
     if (process.stdin.isTTY && !jsonMode) return runSetup({ argv: [], config, ui, saveConfig });
-    ui.error('no key. run: stew-code setup');
+    ui.error(`no key for ${startProvider.label}. run: stew-code provider set ${startProvider.id} <key>`);
     return 2;
   }
 

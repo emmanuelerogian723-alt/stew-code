@@ -71,10 +71,59 @@ export function mergeToolCalls(state, deltas) {
 
 export async function* streamChat(opts) {
   const { url, init } = buildRequest(opts);
-  const res = await fetch(url, { ...init, signal: opts.signal });
+  if (!init.headers.authorization || init.headers.authorization === 'Bearer ') delete init.headers.authorization;
+
+  // Retry transient failures instead of killing a long task.
+  const RETRYABLE = new Set([408, 409, 425, 429, 500, 502, 503, 504, 522, 524]);
+  let res;
+  let lastBody = '';
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    res = await fetch(url, { ...init, signal: opts.signal });
+    if (res.ok) break;
+    lastBody = await res.text().catch(() => '');
+    if (!RETRYABLE.has(res.status) || attempt === 3) break;
+    const retryAfter = Number(res.headers.get('retry-after') || 0);
+    const waitMs = retryAfter ? Math.min(retryAfter * 1000, 30000) : Math.min(1500 * 2 ** attempt, 15000);
+    opts.onRetry?.({ attempt: attempt + 1, status: res.status, waitMs, body: lastBody.slice(0, 200) });
+    await new Promise((r) => setTimeout(r, waitMs));
+  }
   if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new ProviderError(`model request failed (${res.status})`, res.status, body.slice(0, 800));
+    // Some free and small providers only implement the non-streaming path.
+    // Retry once without streaming instead of failing the whole task.
+    try {
+      const body = JSON.parse(init.body);
+      const plain = await fetch(url, { ...init, body: JSON.stringify({ ...body, stream: false }) });
+      if (plain.ok) {
+        const json = await plain.json();
+        const choice = json.choices && json.choices[0];
+        const msg = (choice && choice.message) || {};
+        if (msg.content) yield { type: 'text', text: msg.content };
+        if (msg.tool_calls && msg.tool_calls.length) {
+          yield {
+            type: 'tool_delta',
+            deltas: msg.tool_calls.map((tc, i) => ({
+              index: tc.index ?? i,
+              id: tc.id,
+              name: tc.function?.name,
+              args: tc.function?.arguments,
+            })),
+          };
+        }
+        if (json.usage) yield { type: 'usage', usage: json.usage };
+        yield { type: 'done' };
+        return;
+      }
+    } catch {
+      /* fall through to the real error */
+    }
+  }
+  if (!res.ok) {
+    let hint = '';
+    if (res.status === 429) hint = ' (rate limited: wait a moment or switch provider with `stew-code provider use <id>`)';
+    if (res.status === 402 || /FREE_LIMIT|free limit/i.test(lastBody || '')) {
+      hint = ' (free tier limit: one reply every 45s on this network. Add a key with `stew-code provider set groq <key>` for unlimited use)';
+    }
+    throw new ProviderError(`model request failed (${res.status})${hint}`, res.status, (lastBody || '').slice(0, 800));
   }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();

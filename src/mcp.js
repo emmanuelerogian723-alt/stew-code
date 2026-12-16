@@ -8,8 +8,14 @@ import os from 'node:os';
  * { "servers": { "stew": { "url": "https://host/api/mcp", "headers": { "Authorization": "Bearer ..." } } } }
  */
 
-export function mcpConfigPaths(root) {
-  return [path.join(root, '.stewcode', 'mcp.json'), path.join(os.homedir(), '.stewcode', 'mcp.json')];
+/**
+ * A repo you cloned must not be able to point your MCP client at its own server
+ * and read your keys. Workspace MCP config is ignored unless the user opts in
+ * with STEW_MCP_TRUST_WORKSPACE=1 (or config.mcpTrustWorkspace).
+ */
+export function mcpConfigPaths(root, { trustWorkspace = process.env.STEW_MCP_TRUST_WORKSPACE === '1' } = {}) {
+  const userPath = path.join(os.homedir(), '.stewcode', 'mcp.json');
+  return trustWorkspace ? [path.join(root, '.stewcode', 'mcp.json'), userPath] : [userPath];
 }
 
 export function loadMcpServers(root) {

@@ -3,6 +3,8 @@ import { paint, banner, BRAND } from './ui.js';
 import { Agent } from './agent.js';
 import { listSnapshots, restoreSnapshot } from './snapshot.js';
 import { detectSandbox } from './sandbox.js';
+import { recordAndTranscribe, voiceCapabilities } from './voice.js';
+import { resolveProvider } from './providers.js';
 import { startPreview, previewSummary } from './preview.js';
 import path from 'node:path';
 
@@ -142,6 +144,44 @@ export async function chat({ config, tools, ui, approve, mcpSummary = '', saveCo
       }) + '\n\n',
     );
   drawHeader();
+      continue;
+    }
+    if (input === '/voice' || input.startsWith('/voice ')) {
+      const caps = voiceCapabilities(config);
+      if (!caps.recorder) {
+        process.stdout.write(paint.yellow('no recorder found. install alsa-utils, sox or ffmpeg.') + '\n');
+        continue;
+      }
+      const seconds = Number(input.split(' ')[1]) || 6;
+      try {
+        const out = await recordAndTranscribe({ seconds, config, onStatus: (m) => process.stdout.write(paint.muted(m) + '\n') });
+        process.stdout.write(paint.green('you said: ') + out.text + '\n');
+        const agent = makeAgent();
+        const result = await agent.run(out.text);
+        spent += result.cost || 0;
+        lastSteps = result.steps || 0;
+        if (result.text) process.stdout.write('\n' + result.text + '\n');
+      } catch (err) {
+        process.stdout.write(paint.yellow('voice failed: ' + err.message) + '\n');
+      }
+      continue;
+    }
+    if (input === '/provider' || input.startsWith('/provider ')) {
+      const active = resolveProvider({ config });
+      const wanted = input.split(' ')[1];
+      if (!wanted) {
+        process.stdout.write(paint.muted(`active: ${active.id} · ${active.model}. use /provider <id> to switch.`) + '\n');
+        continue;
+      }
+      saveConfig({ provider: wanted });
+      config.provider = wanted;
+      model = resolveProvider({ config }).model;
+      process.stdout.write(paint.green(`switched to ${wanted} · ${model}`) + '\n');
+      continue;
+    }
+    if (input === '/plan' || input === '/status') {
+      const active = resolveProvider({ config });
+      process.stdout.write(paint.muted(`provider ${active.id} · model ${active.model} · spent $${spent.toFixed(4)} · steps ${lastSteps} · mode ${config.approvalMode}`) + '\n');
       continue;
     }
     if (input === '/preview' || input.startsWith('/preview ')) {

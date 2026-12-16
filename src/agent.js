@@ -387,16 +387,48 @@ export class Agent {
     return file;
   }
 
+  /**
+   * Long runs blow past any context window. Old tool output is the cheapest
+   * thing to drop: keep the last few results verbatim and stub the rest.
+   */
+  compactContext(messages, { keepTail = 10, maxChars = 6000 } = {}) {
+    const limit = Number(this.config.compactAfter || 0);
+    if (!limit || messages.length <= limit) return 0;
+    let compacted = 0;
+    const cutoff = messages.length - keepTail;
+    for (let i = 0; i < cutoff; i += 1) {
+      const m = messages[i];
+      if (m.role !== 'tool' || typeof m.content !== 'string') continue;
+      if (m.content.length <= 400 || m.content.startsWith('[compacted')) continue;
+      const head = m.content.slice(0, 240);
+      m.content = `[compacted earlier tool output, ${m.content.length} chars] ${head} ...`;
+      compacted += 1;
+    }
+    // Also trim one enormous user message if it dominates the window.
+    const biggest = messages
+      .map((m, i) => ({ m, i }))
+      .filter(({ m }) => m.role === 'user' && typeof m.content === 'string' && m.content.length > maxChars * 4)
+      .sort((a, b) => b.m.content.length - a.m.content.length)[0];
+    if (biggest) {
+      biggest.m.content = biggest.m.content.slice(0, maxChars * 4) + '\n... [truncated to fit the context window]';
+      compacted += 1;
+    }
+    if (compacted && this.ui?.info) this.ui.info(`compacted ${compacted} old message(s) to stay inside the context window`);
+    return compacted;
+  }
+
   async stepLoop(messages) {
     let finalText = '';
     // A heavy task can outrun any single budget of steps. Keep going in rounds
     // instead of dropping the work halfway.
     const rounds = Math.max(1, Number(this.config.continuations || 4));
     const perRound = Math.max(8, Number(this.config.maxSteps || 120));
+    const stepBase = this.steps;
     for (let round = 0; round < rounds; round++) {
     let ranOut = true;
     for (let step = 0; step < perRound; step++) {
-      this.steps = round * perRound + step + 1;
+      this.steps = stepBase + round * perRound + step + 1;
+      this.compactContext(messages);
       if (this.cost > this.config.budgetUsd) {
         if (this.config.hardBudget) throw new BudgetExceeded(this.cost, this.config.budgetUsd);
         if (!this._budgetWarned) {
@@ -570,8 +602,10 @@ export class Agent {
     }
 
     const checkpoint = this.checkpoint();
+    const verificationFailed = Boolean(verification && String(verification).includes('FAIL'));
     return {
-      ok: true,
+      ok: !verificationFailed,
+      verified: verification ? !verificationFailed : null,
       taskId: this.task ? this.task.id : null,
       budget: this.budget ? this.budget.snapshot() : null,
       modelChoice: this.lastModelChoice || null,
