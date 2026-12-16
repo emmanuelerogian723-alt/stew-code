@@ -1,6 +1,6 @@
 {
   "name": "stew-code",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "description": "Stew Code - a terminal coding agent with auto and manual modes, self-starting previews, screenshots in your terminal and skills it writes itself",
   "type": "module",
   "bin": {
@@ -30,5 +30,14 @@
     "tui",
     "llm"
   ],
-  "license": "MIT"
+  "license": "MIT",
+  "homepage": "https://github.com/emmanuelerogian723-alt/stew-code",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/emmanuelerogian723-alt/stew-code.git"
+  },
+  "bugs": {
+    "url": "https://github.com/emmanuelerogian723-alt/stew-code/issues"
+  },
+  "icon": "assets/icon-512.png"
 }

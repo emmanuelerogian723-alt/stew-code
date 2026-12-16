@@ -119,6 +119,15 @@ function aliasOccupied() {
   return null;
 }
 
+/** The global prefix npm refuses to write to, so fall back to the user's own. */
+function userPrefix() {
+  return path.join(os.homedir(), '.npm-global');
+}
+
+function binPathFor(prefix) {
+  return path.join(prefix, 'bin', 'stew');
+}
+
 export async function selfUpdate({ version = 'latest' } = {}) {
   const spec = `stew-code@${version}`;
   const base = ['i', '-g', spec, '--no-audit', '--no-fund'];
@@ -142,6 +151,26 @@ export async function selfUpdate({ version = 'latest' } = {}) {
     if (res.code === 0) return true;
   }
 
+  // Permission denied: the system prefix belongs to root. Install into the user's own prefix.
+  if (/EACCES|EPERM|permission denied/i.test(res.err + res.out)) {
+    const prefix = userPrefix();
+    process.stdout.write('no permission for the system folder, installing into ' + prefix + '\n');
+    const retry = await runNpm(['i', '-g', spec, '--prefix', prefix, '--no-audit', '--no-fund']);
+    if (retry.code === 0) {
+      const bin = binPathFor(prefix);
+      process.stdout.write('installed ' + spec + ' at ' + bin + '\n');
+      const pathLine = 'export PATH="' + path.join(prefix, 'bin') + ':$PATH"';
+      if (!String(process.env.PATH || '').split(path.delimiter).includes(path.join(prefix, 'bin'))) {
+        process.stdout.write('add this to your shell profile so the shortcut works everywhere:\n  ' + pathLine + '\n');
+      }
+      return true;
+    }
+    if (retry.err.trim()) process.stderr.write(retry.err.trim().split('\n').slice(-4).join('\n') + '\n');
+    process.stdout.write('run it yourself with: npm install -g stew-code@latest --prefix ' + prefix + '\n');
+    return false;
+  }
+
   if (res.err.trim()) process.stderr.write(res.err.trim().split('\n').slice(-4).join('\n') + '\n');
+  process.stdout.write('run it yourself with: npm install -g ' + spec + '\n');
   return false;
 }

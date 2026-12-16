@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/icon-512.png" width="140" alt="Stew Code"></p>
+
 # Stew Code
 
 A terminal coding agent that finishes the job, with a hard spend cap and an approval gate you control.
