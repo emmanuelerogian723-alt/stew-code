@@ -28,8 +28,9 @@ function parseList(raw, limit) {
 }
 
 export async function planSubtasks({ config, task, workers = 8 }) {
+  const planningModel = !config.model || config.model === 'auto' ? config.strongModel || config.smallModel || 'stew-smart' : config.model;
   const body = {
-    model: config.model,
+    model: planningModel,
     temperature: 0,
     messages: [
       {

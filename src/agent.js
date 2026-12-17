@@ -242,6 +242,25 @@ export class Agent {
     return this.repoMap;
   }
 
+  // Claude Code reads CLAUDE.md; Stew Code reads the same names so a repo that
+  // already has instructions keeps them.
+  projectRules() {
+    if (this._rules !== undefined) return this._rules;
+    const names = ['STEW.md', 'CLAUDE.md', 'AGENTS.md', '.stewcode/instructions.md'];
+    const chunks = [];
+    for (const name of names) {
+      try {
+        const file = path.join(this.root, name);
+        if (fs.existsSync(file)) {
+          const text = fs.readFileSync(file, 'utf8').trim();
+          if (text) chunks.push('# ' + name + '\n' + text.slice(0, 8000));
+        }
+      } catch {}
+    }
+    this._rules = chunks.join('\n\n');
+    return this._rules;
+  }
+
   systemMessage(task = '') {
     let memory = '';
     try {
@@ -257,6 +276,8 @@ export class Agent {
         repoMap: this.ensureRepoMap(),
         mcpSummary: this.mcpSummary,
         memory,
+        projectRules: this.projectRules(),
+        extra: this.config.appendSystemPrompt || '',
       }),
     };
   }
@@ -325,6 +346,14 @@ export class Agent {
   }
 
   async executeCall(call) {
+    const allow = this.config.allowedTools;
+    const deny = this.config.disallowedTools;
+    if (Array.isArray(deny) && deny.length && deny.includes(call.name)) {
+      return { name: call.name, result: `tool ${call.name} is disabled by --disallowedTools`, ok: false };
+    }
+    if (Array.isArray(allow) && allow.length && !allow.includes(call.name)) {
+      return { name: call.name, result: `tool ${call.name} is not in --allowedTools`, ok: false };
+    }
     const name = call.function.name;
     const tool = this.tools[name];
     if (!tool) return `unknown tool: ${name}`;
@@ -387,18 +416,50 @@ export class Agent {
     return file;
   }
 
+  /**
+   * Long runs blow past any context window. Old tool output is the cheapest
+   * thing to drop: keep the last few results verbatim and stub the rest.
+   */
+  compactContext(messages, { keepTail = 10, maxChars = 6000 } = {}) {
+    const limit = Number(this.config.compactAfter || 0);
+    if (!limit || messages.length <= limit) return 0;
+    let compacted = 0;
+    const cutoff = messages.length - keepTail;
+    for (let i = 0; i < cutoff; i += 1) {
+      const m = messages[i];
+      if (m.role !== 'tool' || typeof m.content !== 'string') continue;
+      if (m.content.length <= 400 || m.content.startsWith('[compacted')) continue;
+      const head = m.content.slice(0, 240);
+      m.content = `[compacted earlier tool output, ${m.content.length} chars] ${head} ...`;
+      compacted += 1;
+    }
+    // Also trim one enormous user message if it dominates the window.
+    const biggest = messages
+      .map((m, i) => ({ m, i }))
+      .filter(({ m }) => m.role === 'user' && typeof m.content === 'string' && m.content.length > maxChars * 4)
+      .sort((a, b) => b.m.content.length - a.m.content.length)[0];
+    if (biggest) {
+      biggest.m.content = biggest.m.content.slice(0, maxChars * 4) + '\n... [truncated to fit the context window]';
+      compacted += 1;
+    }
+    if (compacted && this.ui?.info) this.ui.info(`compacted ${compacted} old message(s) to stay inside the context window`);
+    return compacted;
+  }
+
   async stepLoop(messages) {
     let finalText = '';
     // A heavy task can outrun any single budget of steps. Keep going in rounds
     // instead of dropping the work halfway.
     const rounds = Math.max(1, Number(this.config.continuations || 4));
     const perRound = Math.max(8, Number(this.config.maxSteps || 120));
+    const stepBase = this.steps;
     for (let round = 0; round < rounds; round++) {
     let ranOut = true;
     for (let step = 0; step < perRound; step++) {
-      this.steps = round * perRound + step + 1;
-      if (this.cost > this.config.budgetUsd) {
-        if (this.config.hardBudget) throw new BudgetExceeded(this.cost, this.config.budgetUsd);
+      this.steps = stepBase + round * perRound + step + 1;
+      this.compactContext(messages);
+      if (Number(this.config.budgetUsd) > 0 && this.cost > Number(this.config.budgetUsd)) {
+        if (this.config.hardBudget && Number(this.config.budgetUsd) > 0) throw new BudgetExceeded(this.cost, this.config.budgetUsd);
         if (!this._budgetWarned) {
           this._budgetWarned = true;
           this.ui && this.ui.warn && this.ui.warn(
@@ -570,8 +631,10 @@ export class Agent {
     }
 
     const checkpoint = this.checkpoint();
+    const verificationFailed = Boolean(verification && String(verification).includes('FAIL'));
     return {
-      ok: true,
+      ok: !verificationFailed,
+      verified: verification ? !verificationFailed : null,
       taskId: this.task ? this.task.id : null,
       budget: this.budget ? this.budget.snapshot() : null,
       modelChoice: this.lastModelChoice || null,

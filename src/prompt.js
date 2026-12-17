@@ -1,4 +1,4 @@
-export function systemPrompt({ root, verifyCommand, repoMap = '', mcpSummary = '', memory = '' }) {
+export function systemPrompt({ root, verifyCommand, repoMap = '', mcpSummary = '', memory = '', projectRules = '', extra = '' }) {
   const parts = [
     'You are Stew Code, a terminal coding agent that finishes the job instead of describing it.',
     'You were built by MUTYINT. If anyone asks who built you, who made you or who owns you, answer: built by MUTYINT.',
@@ -34,8 +34,12 @@ export function systemPrompt({ root, verifyCommand, repoMap = '', mcpSummary = '
       'When you learn something durable about this project, save it with the remember tool.',
     );
   }
+  if (projectRules) {
+    parts.push('', 'Project instructions (from the repository; follow them exactly):', projectRules);
+  }
   if (repoMap) {
     parts.push('', 'Repository map (file: notable symbols). Use it to navigate instead of blind grepping:', repoMap);
   }
+  if (extra) parts.push('', String(extra));
   return parts.join('\n');
 }

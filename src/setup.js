@@ -9,94 +9,216 @@ const BOX = (lines) => {
   return [top, ...body, bottom].join('\n');
 };
 
+export function maskKey(key) {
+  const k = String(key || '');
+  if (!k) return '';
+  if (k.length <= 12) return k.slice(0, 3) + '…';
+  return k.slice(0, 8) + '…' + k.slice(-4);
+}
+
 export function setupIntro() {
   return BOX([
-    'STEW CODE  ·  connect a model',
+    'STEW CODE  ·  provider and model',
     '',
-    'Paste an API key from any provider.',
-    'Stew Code finds the endpoint and lists',
-    'the models you can use.',
+    'Paste a key, type a provider name or number,',
+    'or paste a base URL.',
     '',
-    'Stew Cloud · OpenAI · Groq · OpenRouter',
-    'DeepSeek · Together · Mistral · Ollama',
+    'Press Enter to keep what is already connected.',
   ]);
 }
 
+function findPreset(input) {
+  const key = String(input || '').toLowerCase().trim();
+  if (!key) return null;
+  return PRESETS.find((p) => p.id === key || String(p.label).toLowerCase() === key) || null;
+}
+
+function looksLikeKey(input) {
+  return (
+    /^(stew_live_|sk-|gsk_|sk-or-|csk-|fw_|xai-|pplx-|nvapi-|ghp_|github_pat_|AIza)/.test(input) ||
+    (input.length > 24 && !input.includes(' ') && !input.includes('/'))
+  );
+}
+
+function looksLikeUrl(input) {
+  return /^https?:\/\//i.test(input) || /^localhost(:\d+)?/i.test(input);
+}
+
+function providerLabel(config) {
+  const preset = detectProvider('', config.baseUrl || '');
+  return preset ? preset.label : 'custom';
+}
+
+async function pickModel({ rl, baseUrl, apiKey, current, interactive }) {
+  let models = [];
+  try {
+    models = await listModels({ baseUrl, apiKey });
+  } catch (err) {
+    const rejected = /40[13]/.test(err.message);
+    const message = rejected ? 'the provider rejected that key. ' : 'could not list models. ';
+    if (!interactive) throw new Error(message + err.message);
+    process.stdout.write(message + err.message + '\n');
+  }
+  if (!models.length) {
+    const typed = interactive ? (await rl.question('model name (Enter cancels): ')).trim() : '';
+    return typed || current || '';
+  }
+  const ranked = rankModels(models).slice(0, 15);
+  process.stdout.write('\nmodels:\n');
+  ranked.forEach((m, i) => {
+    process.stdout.write('  ' + String(i + 1).padStart(2) + '. ' + m + (m === current ? '  ← current' : '') + '\n');
+  });
+  if (!interactive) return current || ranked[0];
+  const answer = (await rl.question('\nchoose a number, or press Enter to keep ' + (current || ranked[0]) + ': ')).trim();
+  if (!answer) return current || ranked[0];
+  const idx = Number(answer);
+  if (Number.isInteger(idx) && idx >= 1 && idx <= ranked.length) return ranked[idx - 1];
+  return ranked.find((m) => m.toLowerCase() === answer.toLowerCase()) || answer;
+}
+
+/**
+ * One flow for connecting a provider and choosing a model.
+ * Accepts a key, a provider name or number, or a base URL.
+ * Pressing Enter keeps the current connection.
+ */
 export async function runSetup({ argv = [], config, ui, saveConfig }) {
   const interactive = Boolean(process.stdin.isTTY);
   const rl = interactive ? readline.createInterface({ input: process.stdin, output: process.stdout }) : null;
-  const ask = (q) => (rl ? rl.question(q) : Promise.resolve(''));
+  const ask = async (q) => {
+    try {
+      return rl ? await rl.question(q) : '';
+    } catch {
+      return '';
+    }
+  };
+
   try {
-    let key = argv.join(' ').replace(/^--key[=\s]*/, '').trim() || process.env.STEW_API_KEY || '';
-
     process.stdout.write('\n' + setupIntro() + '\n\n');
+    if (config.baseUrl) {
+      process.stdout.write(
+        'connected: ' + providerLabel(config) + ' · ' + config.baseUrl + '\n' +
+          'model    : ' + (config.model || 'not set') + ' · key ' + maskKey(config.apiKey) + '\n\n',
+      );
+    }
 
-    if (!key) {
-      if (!interactive) {
-        process.stdout.write('usage: stew-code setup <api-key>\n');
+    let input = argv.join(' ').replace(/^--key[=\s]*/, '').trim();
+    if (!input && process.env.STEW_API_KEY) input = process.env.STEW_API_KEY;
+    if (!input && interactive) input = (await ask('provider, key or URL (Enter keeps current): ')).trim();
+
+    if (!input) {
+      if (!config.baseUrl || !config.apiKey) {
+        process.stdout.write('usage: stew-code setup <key|provider|url>\n');
         return 1;
       }
-      key = (await ask('API key: ')).trim();
-    }
-    if (!key) {
-      ui.error('no key entered');
-      return 1;
+      if (!interactive) {
+        process.stdout.write('nothing changed\n');
+        return 0;
+      }
+      const model = await pickModel({ rl, baseUrl: config.baseUrl, apiKey: config.apiKey, current: config.model, interactive });
+      if (!model) {
+        process.stdout.write('nothing changed\n');
+        return 0;
+      }
+      saveConfig({ model });
+      process.stdout.write('\nmodel: ' + model + '\n');
+      return 0;
     }
 
-    let preset = detectProvider(key, '');
-    let baseUrl = preset?.baseUrl || '';
-    if (!preset && !interactive) {
-      ui.error('could not recognise that key; pass a base URL with: stew-code setup <key> --url <base>');
-      return 1;
+    let preset = null;
+    if (!looksLikeKey(input) && !looksLikeUrl(input)) {
+      preset = /^\d+$/.test(input) ? PRESETS[Number(input) - 1] || null : findPreset(input);
+      if (!preset) {
+        process.stdout.write('\nproviders:\n');
+        PRESETS.forEach((p, i) => process.stdout.write('  ' + String(i + 1).padStart(2) + '. ' + String(p.id).padEnd(12) + p.label + '\n'));
+        if (!interactive) {
+          ui.error('unknown provider: ' + input);
+          return 1;
+        }
+        const pick = (await ask('\nchoose a number (Enter cancels): ')).trim();
+        if (!pick) return 0;
+        preset = /^\d+$/.test(pick) ? PRESETS[Number(pick) - 1] : findPreset(pick);
+        if (!preset) {
+          ui.error('unknown provider');
+          return 1;
+        }
+      }
     }
-    if (!preset) {
-      process.stdout.write('\nCould not recognise that key.\n');
-      PRESETS.forEach((p, i) => process.stdout.write(`  ${i + 1}. ${p.label}  ${p.baseUrl}\n`));
-      const pick = (await ask('Pick a provider number, or paste a base URL: ')).trim();
-      if (/^\d+$/.test(pick)) {
-        preset = PRESETS[Number(pick) - 1];
-        baseUrl = preset?.baseUrl || '';
+
+    let apiKey = '';
+    let baseUrl = '';
+    let providerId = 'custom';
+
+    if (preset) {
+      baseUrl = preset.baseUrl || '';
+      providerId = preset.id;
+      const same = config.baseUrl === baseUrl && config.apiKey;
+      if (preset.needsKey === false) {
+        apiKey = same ? config.apiKey : 'local';
+      } else if (same) {
+        apiKey = config.apiKey;
+        process.stdout.write('using the saved key for ' + preset.label + '\n');
       } else {
-        baseUrl = pick;
-        preset = detectProvider('', baseUrl);
+        apiKey = (await ask(preset.label + ' API key (' + (preset.hint || 'key') + '): ')).trim();
       }
       if (!baseUrl) {
-        ui.error('no endpoint selected');
+        baseUrl = (await ask('base URL for ' + preset.label + ': ')).trim().replace(/\/+$/, '');
+      }
+      if (!baseUrl) {
+        ui.error('that provider needs a base URL');
         return 1;
+      }
+    } else if (looksLikeUrl(input)) {
+      baseUrl = input.replace(/\/+$/, '');
+      if (!/^https?:\/\//i.test(baseUrl)) baseUrl = 'http://' + baseUrl;
+      const match = detectProvider('', baseUrl);
+      providerId = match ? match.id : 'custom';
+      apiKey = (await ask('API key (Enter for none): ')).trim() || 'local';
+    } else {
+      apiKey = input;
+      const match = detectProvider(apiKey, '');
+      if (match) {
+        preset = match;
+        baseUrl = match.baseUrl;
+        providerId = match.id;
+      } else {
+        process.stdout.write('\ncould not recognise that key. providers:\n');
+        PRESETS.forEach((p, i) => process.stdout.write('  ' + String(i + 1).padStart(2) + '. ' + String(p.id).padEnd(12) + p.label + '\n'));
+        if (!interactive) {
+          ui.error('could not recognise that key; try: stew-code setup openai');
+          return 1;
+        }
+        const pick = (await ask('\nchoose a number, or paste a base URL: ')).trim();
+        if (/^\d+$/.test(pick)) {
+          preset = PRESETS[Number(pick) - 1];
+          baseUrl = preset?.baseUrl || '';
+          providerId = preset?.id || 'custom';
+        } else if (pick) {
+          baseUrl = pick.replace(/\/+$/, '');
+          providerId = 'custom';
+        }
+        if (!baseUrl) {
+          ui.error('no endpoint selected');
+          return 1;
+        }
       }
     }
 
-    process.stdout.write(`\nprovider: ${preset?.label || 'custom'}  ${baseUrl}\n`);
-    process.stdout.write('fetching models…\n');
-
-    let models = [];
-    try {
-      models = await listModels({ baseUrl, apiKey: key });
-    } catch (err) {
-      process.stdout.write('could not list models: ' + err.message + '\n');
-    }
-
-    let model = preset?.model || '';
-    if (models.length) {
-      const ranked = rankModels(models).slice(0, 12);
-      process.stdout.write('\nmodels available:\n');
-      ranked.forEach((m, i) => process.stdout.write(`  ${String(i + 1).padStart(2)}. ${m}\n`));
-      const pick = (await ask(`\nChoose a model [1-${ranked.length}] (Enter for 1): `)).trim();
-      const idx = pick ? Number(pick) - 1 : 0;
-      model = ranked[Number.isInteger(idx) && idx >= 0 && idx < ranked.length ? idx : 0];
-    } else if (!model) {
-      model = (await ask('Model name: ')).trim();
-    }
-
+    process.stdout.write('\nprovider: ' + (preset ? preset.label : providerId) + ' · ' + baseUrl + '\n');
+    const currentModel = preset && preset.baseUrl === config.baseUrl ? config.model : '';
+    const model = await pickModel({ rl, baseUrl, apiKey, current: currentModel, interactive });
     if (!model) {
       ui.error('no model selected');
       return 1;
     }
 
-    saveConfig({ apiKey: key, baseUrl, model, provider: preset?.id || 'custom' });
-    process.stdout.write('\nconnected: ' + baseUrl + '\nmodel: ' + model + '\n');
-    process.stdout.write('\nready. try:\n  stew-code "create a hello world flask app"\n  stew-code --plan "refactor src/api.js"\n  stew-code\n');
+    saveConfig({ apiKey, baseUrl, model, provider: providerId });
+    process.stdout.write('\nconnected: ' + (preset ? preset.label : providerId) + ' · ' + baseUrl + '\n');
+    process.stdout.write('model    : ' + model + '\n');
+    process.stdout.write('\nready. try:\n  stew-code "create a hello world flask app"\n  stew-code chat\n');
     return 0;
+  } catch (err) {
+    ui.error(err.message);
+    return 1;
   } finally {
     if (rl) rl.close();
   }

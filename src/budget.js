@@ -67,7 +67,8 @@ export class Budget {
   reserve(amount, { label = 'model-call' } = {}) {
     const need = Number(amount) || 0;
     if (need <= 0) return null;
-    if (need > this.available()) return null;
+    // 0 means unlimited: never refuse a call for money reasons.
+    if (Number(this.limit) > 0 && need > this.available()) return null;
     const id = 'r_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     this.reservations.set(id, { amount: need, label, ts: Date.now() });
     this.reserved += need;

@@ -1,7 +1,7 @@
 {
   "name": "stew-code",
-  "version": "0.9.7",
-  "description": "Stew Code - a terminal coding agent with auto and manual modes, self-starting previews, screenshots in your terminal and skills it writes itself",
+  "version": "0.11.1",
+  "description": "Stew Code - a terminal coding agent with 33 inference providers, free models, self-starting previews, voice input and skills it writes itself",
   "type": "module",
   "bin": {
     "stew-code": "bin/stew-code.js",

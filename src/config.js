@@ -9,8 +9,10 @@ export const DEFAULTS = {
   baseUrl: 'https://stew-cloud.vercel.app/api/v1',
   model: 'stew-auto',
   smallModel: 'stew-fast',
-  budgetUsd: 5,
-  maxSteps: 120,
+  budgetUsd: 0,
+  maxSteps: 500,
+  compactAfter: 30,
+  continuations: 8,
   maxOutputChars: 12000,
   autoApprove: false,
   verifyCommand: '',
@@ -18,7 +20,9 @@ export const DEFAULTS = {
   autoCommit: false,
   visionModel: '',
   sandbox: 'auto',
-  approvalMode: 'ask',
+  searxUrl: '',
+  freeFallback: true,
+  approvalMode: 'auto',
   strongModel: '',
   review: true,
   reviewModel: '',
@@ -103,6 +107,13 @@ export function loadConfig(env = process.env, file = CONFIG_PATH) {
       .map((m) => String(m).trim())
       .filter(Boolean),
   };
+
+  // 0.10.0: approvals no longer interrupt by default. Older configs saved
+  // 'ask'/'manual' as the implicit default; treat that as auto once, then
+  // remember the explicit choice from now on.
+  if (!disk.approvalChosen && (cfg.approvalMode === 'ask' || cfg.approvalMode === 'manual')) {
+    cfg.approvalMode = 'auto';
+  }
   return cfg;
 }
 

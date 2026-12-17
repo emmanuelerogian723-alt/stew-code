@@ -3,6 +3,9 @@ import { paint, banner, BRAND } from './ui.js';
 import { Agent } from './agent.js';
 import { listSnapshots, restoreSnapshot } from './snapshot.js';
 import { detectSandbox } from './sandbox.js';
+import { recordAndTranscribe, voiceCapabilities } from './voice.js';
+import { pick, ask, mask } from './picker.js';
+import { resolveProvider, PRESETS, readKeys, writeKey, listModels } from './providers.js';
 import { startPreview, previewSummary } from './preview.js';
 import path from 'node:path';
 
@@ -64,14 +67,19 @@ export function statusBar({ model, cost, steps }) {
 }
 
 const HELP = [
-  '  /plan <task>   plan first, then act',
-  '  /model <name>  switch model for this session',
-  '  /cost          spend this session',
-  '  /snapshots     list restore points',
-  '  /undo          restore the latest snapshot',
-  '  /diff          git diff --stat',
-  '  /clear         clear the screen',
-  '  /exit          leave',
+  '  /key [provider]  change an API key (interactive picker)',
+  '  /model [name]    pick or set the model',
+  '  /provider [id]   pick or switch the provider',
+  '  /voice [secs]    record and transcribe a spoken request',
+  '  /plan <task>     plan first, then act',
+  '  /status          provider, model, spend, steps',
+  '  /cost            spend this session',
+  '  /preview         serve what you built and screenshot it',
+  '  /snapshots       list restore points',
+  '  /undo            restore the latest snapshot',
+  '  /diff            git diff --stat',
+  '  /clear           clear the screen',
+  '  /exit            leave',
 ].join('\n');
 
 export async function chat({ config, tools, ui, approve, mcpSummary = '', saveConfig }) {
@@ -144,6 +152,53 @@ export async function chat({ config, tools, ui, approve, mcpSummary = '', saveCo
   drawHeader();
       continue;
     }
+    if (input === '/voice' || input.startsWith('/voice ')) {
+      const caps = voiceCapabilities(config);
+      if (!caps.recorder) {
+        process.stdout.write(paint.yellow('no recorder found. install alsa-utils, sox or ffmpeg.') + '\n');
+        continue;
+      }
+      const seconds = Number(input.split(' ')[1]) || 6;
+      try {
+        const out = await recordAndTranscribe({ seconds, config, onStatus: (m) => process.stdout.write(paint.muted(m) + '\n') });
+        process.stdout.write(paint.green('you said: ') + out.text + '\n');
+        const agent = makeAgent();
+        const result = await agent.run(out.text);
+        spent += result.cost || 0;
+        lastSteps = result.steps || 0;
+        if (result.text) process.stdout.write('\n' + result.text + '\n');
+      } catch (err) {
+        process.stdout.write(paint.yellow('voice failed: ' + err.message) + '\n');
+      }
+      continue;
+    }
+    if (input === '/provider' || input.startsWith('/provider ')) {
+      const active = resolveProvider({ config });
+      const wanted = input.split(' ')[1];
+      if (!wanted) {
+        const chosen = await pick({
+          title: `Provider (now: ${active.id})`,
+          items: PRESETS,
+          render: (p) => p.id.padEnd(13) + p.label,
+        });
+        if (!chosen) { process.stdout.write(paint.muted('  kept ' + active.id) + '\n'); continue; }
+        saveConfig({ provider: chosen.id });
+        config.provider = chosen.id;
+        model = resolveProvider({ config }).model;
+        process.stdout.write(paint.green(`switched to ${chosen.label} · ${model}`) + '\n');
+        continue;
+      }
+      saveConfig({ provider: wanted });
+      config.provider = wanted;
+      model = resolveProvider({ config }).model;
+      process.stdout.write(paint.green(`switched to ${wanted} · ${model}`) + '\n');
+      continue;
+    }
+    if (input === '/plan' || input === '/status') {
+      const active = resolveProvider({ config });
+      process.stdout.write(paint.muted(`provider ${active.id} · model ${active.model} · spent $${spent.toFixed(4)} · steps ${lastSteps} · mode ${config.approvalMode}`) + '\n');
+      continue;
+    }
     if (input === '/preview' || input.startsWith('/preview ')) {
       const portArg = input.split(' ')[1];
       const info = await startPreview({ root: process.cwd(), port: portArg ? Number(portArg) : null });
@@ -163,9 +218,61 @@ export async function chat({ config, tools, ui, approve, mcpSummary = '', saveCo
       process.stdout.write(statusBar({ model, cost: spent, steps: lastSteps }) + '\n');
       continue;
     }
-    if (input.startsWith('/model ')) {
-      model = input.slice(7).trim();
-      process.stdout.write(paint.green('model set to ' + model) + '\n');
+    if (input === '/model' || input.startsWith('/model ')) {
+      const wanted = input.slice(6).trim();
+      if (wanted) {
+        model = wanted;
+        config.model = wanted;
+        saveConfig({ model: wanted });
+        process.stdout.write(paint.green('model set to ' + model) + '\n');
+        continue;
+      }
+      const activeP = resolveProvider({ config });
+      let list = [];
+      try {
+        list = await listModels({ baseUrl: activeP.baseUrl, apiKey: activeP.apiKey });
+      } catch (err) {
+        process.stdout.write(paint.red('could not list models: ' + err.message) + '\n');
+      }
+      const chosen = list.length
+        ? await pick({ title: `Model on ${activeP.id} (now: ${model})`, items: list })
+        : null;
+      if (chosen) {
+        model = chosen;
+        config.model = chosen;
+        saveConfig({ model: chosen });
+        process.stdout.write(paint.green('model set to ' + model) + '\n');
+      } else {
+        process.stdout.write(paint.muted('  type /model <name> to set one directly') + '\n');
+      }
+      continue;
+    }
+    if (input === '/key' || input.startsWith('/key ')) {
+      const parts = input.split(/\s+/).slice(1);
+      const keysNow = readKeys();
+      let id = parts[0];
+      if (!id) {
+        const chosen = await pick({
+          title: 'Set a key for which provider?',
+          items: PRESETS.filter((p) => p.needsKey !== false),
+          render: (p) => p.id.padEnd(13) + p.label.padEnd(26) + (keysNow[p.id] ? 'saved ' + mask(keysNow[p.id]) : 'no key'),
+        });
+        if (!chosen) { process.stdout.write(paint.muted('  cancelled') + '\n'); continue; }
+        id = chosen.id;
+      }
+      const preset = PRESETS.find((p) => p.id === id);
+      if (!preset) {
+        process.stdout.write(paint.red('unknown provider ' + id + ' — /key lists them') + '\n');
+        continue;
+      }
+      const typed = parts[1];
+      const value = typed || (await ask(paint.amber(`paste the ${preset.label} key: `)));
+      if (!value) { process.stdout.write(paint.red('  no key given') + '\n'); continue; }
+      writeKey(preset.id, value.trim());
+      saveConfig({ provider: preset.id, baseUrl: preset.baseUrl || config.baseUrl });
+      config.provider = preset.id;
+      model = preset.model || model;
+      process.stdout.write(paint.green(`saved key for ${preset.label} and switched to it · ${model}`) + '\n');
       continue;
     }
     if (input === '/snapshots') {
@@ -205,6 +312,15 @@ export async function chat({ config, tools, ui, approve, mcpSummary = '', saveCo
       process.stdout.write(statusBar({ model, cost: spent, steps: result.steps }) + '\n');
     } catch (err) {
       ui.error(err.message);
+      // A failed attempt must never be a dead end: say what to try next.
+      const msg = String(err.message || '');
+      const tips = [];
+      if (/401|403|key|unauthor/i.test(msg)) tips.push('the provider rejected the key: /key to paste a new one, /provider to switch');
+      if (/402|429|rate|limit|quota/i.test(msg)) tips.push('that provider is rate limited: /provider to switch, or /model for a lighter model');
+      if (/400|model|not found|alias/i.test(msg)) tips.push('that model name was refused: /model to pick from the live list');
+      if (/fetch failed|ECONN|timeout|ENOTFOUND/i.test(msg)) tips.push('the endpoint did not answer: check the network, then /provider test');
+      if (!tips.length) tips.push('retry, or /provider test to check the connection');
+      process.stdout.write(paint.muted('  next: ' + tips.join(' · ')) + '\n');
     }
   }
   rl.close();
