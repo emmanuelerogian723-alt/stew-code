@@ -756,16 +756,8 @@ async function main() {
     return 0;
   }
 
-  if (argv[0] === 'switch' || argv[0] === 'provider') {
+  if (argv[0] === 'switch') {
     return runSetup({ argv: argv.slice(1), config, ui, saveConfig });
-  }
-
-  if (argv[0] === 'model') {
-    const wanted = argv.slice(1).join(' ').trim();
-    if (!wanted) return runSetup({ argv: [], config, ui, saveConfig });
-    saveConfig({ model: wanted });
-    process.stdout.write('model set to ' + wanted + '\n');
-    return 0;
   }
 
   if (argv[0] === 'webcheck' || argv[0] === 'web-check') {
@@ -776,32 +768,6 @@ async function main() {
     }
     process.stdout.write(paint.grey('\nset BRAVE_API_KEY or TAVILY_API_KEY for a reliable engine') + '\n');
     return rows.some((r) => r.ok) ? 0 : 1;
-  }
-
-  if (argv[0] === 'research' || argv[0] === 'browse') {
-    const query = argv.slice(1).join(' ').trim();
-    if (!query) {
-      ui.error('usage: stew-code research "what you want to know"');
-      return 1;
-    }
-    const web = await import('../src/web.js');
-    const run = web.browse || web.browseWeb || web.research;
-    if (typeof run !== 'function') {
-      ui.error('browse is not available in this build');
-      return 1;
-    }
-    try {
-      const out = await run(query, { limit: 3 });
-      process.stdout.write(paint.amber('engine: ' + (out.engine || 'search')) + '\n\n');
-      for (const page of out.pages || out.results || []) {
-        process.stdout.write(paint.bold(page.title || page.url) + '\n' + paint.muted(page.url || '') + '\n');
-        process.stdout.write(((page.error ? 'could not read: ' + page.error : page.text || page.snippet || '')).slice(0, 900) + '\n\n');
-      }
-      return 0;
-    } catch (err) {
-      ui.error(err.message);
-      return 1;
-    }
   }
 
   if (argv[0] === 'setup') {

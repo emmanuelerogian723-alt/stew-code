@@ -19,6 +19,8 @@ const L = [
   paint.bold('CHANGE YOUR PROVIDER'),
   '  stew-code provider list            all 33 providers',
   '  stew-code provider use <id>        switch provider',
+  '  stew-code switch [key|id|url]      one-step connect or switch',
+  '  stew-code webcheck                 test which search engines work here',
   '  stew-code provider test [id]       prove the key and endpoint answer',
   '  stew-code provider add <id> <url>  any custom OpenAI-compatible endpoint',
   '',

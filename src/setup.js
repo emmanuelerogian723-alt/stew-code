@@ -1,5 +1,5 @@
 import readline from 'node:readline/promises';
-import { PRESETS, detectProvider, listModels, rankModels } from './providers.js';
+import { PRESETS, detectProvider, listModels, rankModels, writeKey } from './providers.js';
 
 const BOX = (lines) => {
   const width = Math.max(...lines.map((l) => l.length)) + 4;
@@ -211,6 +211,15 @@ export async function runSetup({ argv = [], config, ui, saveConfig }) {
       return 1;
     }
 
+    // keep the per-provider key store in step, so `provider list` and
+    // `provider use <id>` see the same credential this flow just saved
+    if (apiKey && apiKey !== 'local') {
+      try {
+        writeKey(providerId, apiKey);
+      } catch {
+        /* key store is optional */
+      }
+    }
     saveConfig({ apiKey, baseUrl, model, provider: providerId });
     process.stdout.write('\nconnected: ' + (preset ? preset.label : providerId) + ' · ' + baseUrl + '\n');
     process.stdout.write('model    : ' + model + '\n');

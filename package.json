@@ -1,6 +1,6 @@
 {
   "name": "stew-code",
-  "version": "0.11.1",
+  "version": "0.11.2",
   "description": "Stew Code - a terminal coding agent with 33 inference providers, free models, self-starting previews, voice input and skills it writes itself",
   "type": "module",
   "bin": {
